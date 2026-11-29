@@ -9,7 +9,8 @@ rem  Output: dist\qbt-plugin-installer-<version>.exe (version = __version__)
 rem ===========================================================================
 
 echo Installing build dependency (PyInstaller)...
-python -m pip install --upgrade pyinstaller || goto :err
+rem Same version as CI (.github/workflows/build.yml): change both together.
+python -m pip install pyinstaller==6.21.0 || goto :err
 
 echo.
 echo Building one-file executable...
