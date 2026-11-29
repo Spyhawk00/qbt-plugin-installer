@@ -174,7 +174,7 @@ python -m pytest                 # offline unit tests (also run in CI)
 python tools/health_check.py     # search with every installed engine
 ```
 
-CI builds and smoke-tests the `.exe` on every push to `main`. Every Monday
+CI builds and smoke-tests the `.exe`, and opens its window as a self-test, on every push to `main`. Every Monday
 [`health.yml`](.github/workflows/health.yml) searches with every engine and
 compares the pins with upstream; when something needs attention it opens
 (or reopens) an issue labelled `engine-health`, and closes it when all is

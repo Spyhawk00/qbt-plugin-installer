@@ -13,8 +13,12 @@ search), and "Show details" swaps the log into that same panel.
 
 Run with command-line arguments and it behaves exactly like the script
 (install_qbt_plugins.main), printing to the console it was started from.
+
+With QBT_INSTALLER_SELFTEST=<file> set (CI), it opens the window, waits for
+the Welcome screen, closes, and writes "OK" or the error to that file.
 """
 
+import os
 import platform
 import queue
 import sys
@@ -63,16 +67,22 @@ def windows_prefers_dark() -> bool:
         return False
 
 
+# Text colors are at least 4.5:1 against the backgrounds they sit on (WCAG
+# AA). "accent" is for links and the focus ring; "primary" is the main
+# button's fill under "accent_text"; "badge_text" is the glyph on the Done
+# screen's colored circle.
 LIGHT = {
     "bg": "#f4f6fb", "card": "#ffffff", "border": "#e3e7ef", "text": "#1b2333",
-    "muted": "#5d6b82", "faint": "#8a95a8", "accent": "#2563eb", "accent_hover": "#1d4ed8",
-    "accent_text": "#ffffff", "ok": "#16a34a", "warn": "#d97706", "bad": "#dc2626",
+    "muted": "#5d6b82", "faint": "#657185", "accent": "#2563eb",
+    "primary": "#2563eb", "primary_hover": "#1d4ed8", "accent_text": "#ffffff",
+    "badge_text": "#ffffff", "ok": "#16a34a", "warn": "#b45309", "bad": "#dc2626",
     "button": "#e8ecf4", "button_hover": "#dde3ee", "log_bg": "#f7f8fb",
 }
 DARK = {
     "bg": "#16181d", "card": "#1f2229", "border": "#2c313b", "text": "#e8ebf1",
-    "muted": "#9aa4b5", "faint": "#6e7889", "accent": "#3b82f6", "accent_hover": "#2563eb",
-    "accent_text": "#ffffff", "ok": "#22c55e", "warn": "#f59e0b", "bad": "#f87171",
+    "muted": "#9aa4b5", "faint": "#8b95a6", "accent": "#60a5fa",
+    "primary": "#2563eb", "primary_hover": "#1d4ed8", "accent_text": "#ffffff",
+    "badge_text": "#1f2229", "ok": "#22c55e", "warn": "#f59e0b", "bad": "#f87171",
     "button": "#2a2f39", "button_hover": "#333945", "log_bg": "#181a20",
 }
 
@@ -373,27 +383,47 @@ class InstallerApp:
         self.tk.Frame(parent, bg=self.c["border"], height=1).pack(
             fill="x", pady=(self.px(10), self.px(10)))
 
+    def focus_ring(self, parent):
+        """Options that draw a visible ring around a widget with keyboard focus."""
+        return dict(highlightthickness=self.px(2), highlightcolor=self.c["accent"],
+                    highlightbackground=parent["bg"])
+
     def button(self, parent, text, command, primary=False, state="normal"):
         enabled = state != "disabled"
-        bg = self.c["accent"] if primary and enabled else self.c["button"]
-        hover = self.c["accent_hover"] if primary else self.c["button_hover"]
+        bg = self.c["primary"] if primary and enabled else self.c["button"]
+        hover = self.c["primary_hover"] if primary else self.c["button_hover"]
         fg = self.c["accent_text"] if primary else self.c["text"]
         b = self.tk.Button(parent, text=text, command=command,
                            font=(FONT, 10, "bold" if primary else "normal"),
                            bg=bg, fg=fg, activebackground=hover, activeforeground=fg,
                            relief="flat", bd=0, padx=self.px(18), pady=self.px(6),
                            cursor="hand2" if enabled else "arrow",
-                           highlightthickness=0, state=state,
-                           disabledforeground=self.c["faint"])
+                           state=state, disabledforeground=self.c["faint"],
+                           **self.focus_ring(parent))
         if enabled:
             b.bind("<Enter>", lambda e: b.configure(bg=hover))
             b.bind("<Leave>", lambda e: b.configure(bg=bg))
         return b
 
+    def activate_on_keys(self, widget, command):
+        """Make a text link reachable with Tab and usable with Enter or Space.
+        "break" stops Enter reaching the window, where it presses the main button."""
+        widget.configure(takefocus=1, **self.focus_ring(widget.master))
+        widget.bind("<Return>", lambda e: (command(), "break")[1])
+        widget.bind("<space>", lambda e: (command(), "break")[1])
+
     def link(self, parent, text, command, size=9):
         lab = self.label(parent, text, size=size, color="accent", cursor="hand2")
         lab.bind("<Button-1>", lambda e: command())
+        self.activate_on_keys(lab, command)
         return lab
+
+    def bind_enter(self, primary) -> None:
+        """Enter presses the focused button, or `primary` when focus is elsewhere."""
+        def press(event):
+            target = event.widget if isinstance(event.widget, self.tk.Button) else primary
+            target.invoke()
+        self.root.bind("<Return>", press)
 
     def header(self, title, subtitle=None):
         top = self.tk.Frame(self.body, bg=self.c["bg"])
@@ -421,6 +451,7 @@ class InstallerApp:
             return
         lab.configure(text=f"Newer version: v{self.newer}", fg=self.c["accent"], cursor="hand2")
         lab.bind("<Button-1>", lambda e: webbrowser.open(core.RELEASES_URL + "/latest"))
+        self.activate_on_keys(lab, lambda: webbrowser.open(core.RELEASES_URL + "/latest"))
         Tooltip(self, lab, "A newer version of this installer is out, with the latest "
                            "working engines. Click to download it, then run that one.")
 
@@ -609,7 +640,7 @@ class InstallerApp:
         install.pack(side="right")
         self.button(bar, "Cancel", self.root.destroy).pack(side="right", padx=(0, self.px(8)))
         if not blocked:
-            self.root.bind("<Return>", lambda e: install.invoke())
+            self.bind_enter(install)
             install.focus_set()
         self.fit()
 
@@ -928,6 +959,10 @@ class InstallerApp:
                 message = (f"{len(names)} engines couldn't start with this PC's Python, so "
                            "they won't appear in the Search tab. The others are ready; "
                            "Show details says why.")
+        elif outcome.search_failed:
+            icon, color, title = "!", "warn", "Almost done"
+            message = ("The engines are installed, but the Search tab couldn't be turned "
+                       "on. In qBittorrent, tick View → Search Engine to show it.")
         elif outcome.reopened:
             icon, color, title = "✓", "ok", "All done!"
             message = ("qBittorrent is open again, behind this window. Click Finish "
@@ -947,7 +982,7 @@ class InstallerApp:
         size = self.px(44)
         badge = self.tk.Canvas(top, width=size, height=size, bg=c["card"], highlightthickness=0)
         badge.create_oval(1, 1, size - 1, size - 1, fill=c[color], outline="")
-        badge.create_text(size / 2, size / 2, text=icon, fill="#ffffff", font=(FONT, 16, "bold"))
+        badge.create_text(size / 2, size / 2, text=icon, fill=c["badge_text"], font=(FONT, 16, "bold"))
         badge.pack(side="left", anchor="n")
         words = self.tk.Frame(top, bg=c["card"])
         words.pack(side="left", fill="x", expand=True, padx=(self.px(14), 0))
@@ -990,7 +1025,7 @@ class InstallerApp:
         else:
             primary = self.button(bar, "Close", self.root.destroy, primary=True)
             primary.pack(side="right")
-        self.root.bind("<Return>", lambda e: primary.invoke())
+        self.bind_enter(primary)
         primary.focus_set()
         # A blocked network takes the how-to's place: more useful there, and
         # the window doesn't have to grow for it.
@@ -1095,25 +1130,65 @@ class InstallerApp:
                     self.show_done(core.Outcome(), crash=event[1])
         except queue.Empty:
             pass
-        self.root.after(50, self._pump)
+        finally:
+            # Re-armed even if a handler above raised, so one bad event
+            # can't leave the window frozen mid-run.
+            self.root.after(50, self._pump)
 
     def _on_close(self) -> None:
-        busy = bool(self.step_rows) and self.outcome is None
-        if busy:
+        # Not while working: closing would stop the run halfway, possibly
+        # with qBittorrent closed. Every step has a time limit, so it ends.
+        if bool(self.step_rows) and self.outcome is None:
             from tkinter import messagebox
-            if not messagebox.askyesno("Still installing",
-                                       "The installer is still working. Close anyway?",
-                                       parent=self.root):
-                return
+            messagebox.showinfo(
+                "Still working",
+                "Please wait a moment. Closing now could leave qBittorrent closed "
+                "and the engines half installed.\n\nThis window can be closed as "
+                "soon as it's done.", parent=self.root)
+            return
         self.root.destroy()
 
     def run(self) -> None:
         self.root.mainloop()
 
 
+def self_test(report: Path) -> None:
+    """Check the GUI starts, for CI: building the window lays out every
+    screen (_measure_height), then the Welcome screen must appear. A Tk
+    feature or data file the .exe build left out fails only here. The
+    windowed .exe has no stderr, so the result goes to `report`."""
+    errors = []
+    try:
+        app = InstallerApp()
+        app.root.report_callback_exception = lambda kind, exc, tb: errors.append(
+            "".join(traceback.format_exception(kind, exc, tb)))
+        waited = [0]
+
+        def check():
+            waited[0] += 1
+            if app.env is not None or errors:
+                app.root.destroy()
+            elif waited[0] > 600:  # 60 s
+                errors.append("The Welcome screen never appeared.\n")
+                app.root.destroy()
+            else:
+                app.root.after(100, check)
+
+        app.root.after(100, check)
+        app.run()
+    except Exception:
+        errors.append(traceback.format_exc())
+    report.write_text("".join(errors) or "OK\n", encoding="utf-8")
+    sys.exit(1 if errors else 0)
+
+
 def main() -> None:
     if len(sys.argv) > 1:
         run_cli()
+        return
+    report = os.environ.get("QBT_INSTALLER_SELFTEST")
+    if report:
+        self_test(Path(report))
         return
     InstallerApp().run()
 

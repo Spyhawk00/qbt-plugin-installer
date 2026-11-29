@@ -5,10 +5,9 @@ qBittorrent Search Plugin Installer
 Downloads all verified-working search plugins and copies them into
 qBittorrent's engines directory.
 
-Before installing, a preflight checks the required dependencies (Python
-version, pip, qBittorrent) and auto-installs any third-party Python package a
-plugin needs. Today every plugin is standard-library only, so nothing extra is
-installed, but the check future-proofs the installer.
+Before installing, a preflight checks what search needs (a Python that
+qBittorrent can use, and qBittorrent itself). Every plugin is standard-library
+only (tests/test_plugin_files.py enforces it), so no packages are installed.
 
 Most people don't need to read this. Just double-click
 qbt-plugin-installer-<version>.exe and click Install.
@@ -17,7 +16,7 @@ Usage (command line):
   python install_qbt_plugins.py              # install everything
   python install_qbt_plugins.py --dry-run    # preview only, no changes
   python install_qbt_plugins.py --force      # also rewrite unchanged files + nova3 framework
-  python install_qbt_plugins.py --skip-deps  # skip the dependency preflight
+  python install_qbt_plugins.py --skip-deps  # skip the Python/qBittorrent preflight
   python install_qbt_plugins.py --pause      # wait for Enter before exiting
   python install_qbt_plugins.py --yes        # don't ask before installing Python / closing qBittorrent
   python install_qbt_plugins.py --no-restart # leave a running qBittorrent alone
@@ -35,7 +34,7 @@ little or nothing, and that is the site, not the plugin.
                          ("naruto")
   ✔  SubsPlease       — community plugin (kli885), anime simulcasts. 378
                          results ("naruto")
-  ✔  TheRARBG         — REWRITTEN local copy of BurningMop's v1.3 (v2.0).
+  ✔  TheRARBG         — REWRITTEN local copy of BurningMop's v1.3 (v2.1).
                          150 results in ~2 s. The site retitled its results
                          page, and upstream only parsed pages titled "Search
                          for ...", so it returned nothing. Upstream also
@@ -162,6 +161,19 @@ little or nothing, and that is the site, not the plugin.
       Naruto: 67; Frieren: 70 in ~1.5 s. 26 Naruto hashes were absent from
       the compared Nyaa/Anime Tosho/nekoBT result samples. Peer counts unknown.
   Details: docs/FOSS-TSUKIHIME-2026-10-30.md.
+
+  Fixed November 29, 2026 (each checked live through the plugin):
+    Sukebei: seeders were read from the date column, so every result showed
+      Seeders -1 and its seeder count under Leechers.
+    TheRARBG: the site dropped the attributes dates were read from, so no
+      date showed; dates now come from the date column. '#', '?' or '/' in
+      a query cut the search URL short; the query is now URL-encoded.
+    YTS, FitGirl, nekoBT, Anime Tosho, TheRARBG: requests have a timeout
+      (helpers.retrieve_url has none, so a stalled site held the search).
+    YTS, nekoBT, Anime Tosho, Tokyo Toshokan: a '|' in one result made
+      novaprinter 1.56 raise and lost every later result; that row is
+      skipped now. Fetch failures are printed to stderr, which the weekly
+      health check shows as the detail of an EMPTY engine.
 
   Note on qBittorrent's own "Check for updates" button: it installs every
   official plugin that is missing (eztv, torlock, solidtorrents,
@@ -317,7 +329,7 @@ import sys
 import textwrap
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Callable, Dict, List, Optional, Set, Tuple
+from typing import Callable, Dict, List, Optional, Tuple
 
 # The installer's version: the single source of truth. Semantic versioning,
 # MAJOR.MINOR.PATCH, bumped automatically by release-please from the commit
@@ -840,29 +852,27 @@ def remove_retired(engines_dir: Path, dry_run: bool) -> List[str]:
 
 MIN_PYTHON = (3, 9)  # nova3 framework + modern plugins require >= 3.9
 
-# Real third-party packages that qBittorrent search plugins are known to use,
-# mapped import-name -> pip-package-name. We ONLY auto-install from this
-# allowlist. Plugins commonly contain optional or Python-2 fallback imports
-# (e.g. `HTMLParser`, `settings_gui`, `StringIO`) wrapped in try/except — those
-# are NOT real dependencies and must never be sent to pip.
-KNOWN_THIRD_PARTY = {
-    "requests": "requests",
-    "bs4": "beautifulsoup4",
-    "cloudscraper": "cloudscraper",
-    "cfscrape": "cfscrape",
-    "lxml": "lxml",
-    "Crypto": "pycryptodome",
-    "yaml": "PyYAML",
-}
-
 
 def _run(cmd: List[str], timeout: Optional[float] = None,
          cwd: Optional[Path] = None) -> subprocess.CompletedProcess:
     # CREATE_NO_WINDOW: in the windowed GUI build, each console helper
-    # (tasklist, py, pip) would otherwise flash up its own black window.
+    # (tasklist, py) would otherwise flash up its own black window.
     flags = 0x08000000 if platform.system() == "Windows" else 0
     return subprocess.run(cmd, capture_output=True, text=True, creationflags=flags,
                           timeout=timeout, cwd=cwd, errors="replace")
+
+
+def _which(name: str) -> Optional[str]:
+    """shutil.which(), minus a match in the current folder.
+
+    On Windows, which() looks in the current folder before PATH, and after a
+    double-click that is the folder the installer was downloaded to. A stray
+    py.exe or python.bat there must not be run in place of the real one.
+    """
+    found = shutil.which(name)
+    if found and Path(found).resolve().parent == Path.cwd().resolve():
+        return None
+    return found
 
 
 def _registry_qbittorrent() -> List[str]:
@@ -894,7 +904,7 @@ def _registry_qbittorrent() -> List[str]:
 
 def find_qbittorrent() -> Optional[str]:
     """Best-effort locate the qBittorrent executable."""
-    exe = shutil.which("qbittorrent") or shutil.which("qbittorrent-nox")
+    exe = _which("qbittorrent") or _which("qbittorrent-nox")
     if exe:
         return exe
     if platform.system() == "Windows":
@@ -932,7 +942,7 @@ def _registered_pythons() -> List[str]:
         import winreg
     except ImportError:
         return []
-    found = []
+    found: Dict[str, Tuple[int, ...]] = {}
     for hive in (winreg.HKEY_CURRENT_USER, winreg.HKEY_LOCAL_MACHINE):
         try:
             core = winreg.OpenKey(hive, r"Software\Python\PythonCore")
@@ -952,11 +962,15 @@ def _registered_pythons() -> List[str]:
                             exe = winreg.QueryValueEx(key, "ExecutablePath")[0]
                         except OSError:
                             exe = str(Path(winreg.QueryValueEx(key, "")[0]) / "python.exe")
-                    found.append(exe)
                 except OSError:
                     continue
-    # Newest first, so qBittorrent and this installer agree on the same one.
-    return sorted(set(found), reverse=True)
+                # Tags look like "3.13", "3.13-32" or "3.14t".
+                match = re.match(r"(\d+)\.(\d+)", tag)
+                version = (int(match[1]), int(match[2])) if match else (0, 0)
+                found[exe] = max(version, found.get(exe, (0, 0)))
+    # Newest version first (not newest-looking path: "Python39" sorts after
+    # "Python313"), so qBittorrent and this installer agree on the same one.
+    return sorted(found, key=lambda exe: found[exe], reverse=True)
 
 
 def find_system_python() -> Optional[str]:
@@ -969,14 +983,14 @@ def find_system_python() -> Optional[str]:
     """
     if platform.system() == "Windows":
         # The py launcher (python.org) is the most reliable signal.
-        launcher = shutil.which("py")
+        launcher = _which("py")
         if launcher and _python_is_usable([launcher, "-3"]):
             return launcher
         for exe in _registered_pythons():
             if Path(exe).exists() and _python_is_usable([exe]):
                 return exe
 
-    exe = shutil.which("python") or shutil.which("python3")
+    exe = _which("python") or _which("python3")
     if exe and "WindowsApps" not in exe:  # skip the non-functional Store stub
         if _python_is_usable([exe]):
             return exe
@@ -1070,18 +1084,10 @@ def offer_install_python() -> None:
     print("    (tick \"Add python.exe to PATH\" during setup), then run this again.")
 
 
-def ensure_pip() -> bool:
-    """Return True if pip is usable, bootstrapping it via ensurepip if needed."""
-    if _run([sys.executable, "-m", "pip", "--version"]).returncode == 0:
-        return True
-    _run([sys.executable, "-m", "ensurepip", "--upgrade"])
-    return _run([sys.executable, "-m", "pip", "--version"]).returncode == 0
-
-
 def python3_is_store_stub() -> bool:
     """On Windows, detect the Microsoft Store python3 alias (a non-functional
     redirect that breaks naive `python3` calls)."""
-    p = shutil.which("python3")
+    p = _which("python3")
     return bool(p and "WindowsApps" in p)
 
 
@@ -1116,18 +1122,6 @@ def preflight() -> bool:
               f"(need >= {MIN_PYTHON[0]}.{MIN_PYTHON[1]})")
         need_python = True
 
-    # pip only matters for auto-installing third-party plugin packages, which
-    # runs against this interpreter. When frozen into an .exe that interpreter
-    # is our private bundle (not the system Python), so the check is irrelevant
-    # and its failure would needlessly alarm the user — skip it.
-    if not frozen:
-        if ensure_pip():
-            print(f"  {'pip':<30} OK")
-        else:
-            print(f"  {'pip':<30} MISSING (could not bootstrap via ensurepip)")
-            # Not fatal: plugins are stdlib-only today, pip only needed if a
-            # future plugin pulls a third-party package.
-
     qbt = find_qbittorrent()
     if qbt:
         print(f"  {'qBittorrent':<30} OK")
@@ -1153,8 +1147,11 @@ def qbittorrent_processes() -> Dict[int, str]:
     """Running qBittorrent processes on Windows, as {pid: exe path}."""
     if platform.system() != "Windows":
         return {}
+    # By full path: Windows looks for a bare "tasklist" in the installer's own
+    # folder (often Downloads) before System32.
+    tasklist = Path(os.environ.get("SystemRoot", r"C:\Windows")) / "System32" / "tasklist.exe"
     try:
-        out = _run(["tasklist", "/FI", "IMAGENAME eq qbittorrent.exe",
+        out = _run([str(tasklist), "/FI", "IMAGENAME eq qbittorrent.exe",
                     "/FO", "CSV", "/NH"]).stdout
     except OSError:
         return {}
@@ -1239,13 +1236,22 @@ def enable_search_tab(ini: Path, dry_run: bool) -> str:
 
     Must only run while qBittorrent is closed: it rewrites this file on exit
     and would undo the change. Edited line by line, not with configparser,
-    which would rewrite qBittorrent's own escaping and key case.
+    which would rewrite qBittorrent's own escaping and key case. Only "\\n"
+    ends a line (str.splitlines() would also split on form feeds and other
+    separators inside a value), and the file's own line endings are kept.
     """
     key, on = "Search\\SearchEnabled", "Search\\SearchEnabled=true"
     try:
-        lines = ini.read_text(encoding="utf-8").splitlines() if ini.exists() else []
+        text = ini.read_bytes().decode("utf-8") if ini.exists() else ""
     except OSError as exc:
         return f"FAIL  {exc}"
+    except UnicodeDecodeError:
+        return "FAIL  the settings file isn't UTF-8; turn on View > Search Engine instead"
+    newline = "\r\n" if "\r\n" in text else "\n"
+    lines = text.split("\n")
+    if lines and lines[-1] == "":
+        lines.pop()  # the final newline, put back when writing
+    lines = [line[:-1] if line.endswith("\r") else line for line in lines]
 
     section, insert_at = None, None
     for i, line in enumerate(lines):
@@ -1268,10 +1274,20 @@ def enable_search_tab(ini: Path, dry_run: bool) -> str:
 
     if dry_run:
         return "DRY   would turn on"
+    # Written beside it and swapped in, so a failed write (disk full, a
+    # locked file) leaves the user's settings as they were.
+    tmp = ini.with_name(ini.name + ".tmp")
     try:
         ini.parent.mkdir(parents=True, exist_ok=True)
-        ini.write_text("\n".join(lines) + "\n", encoding="utf-8")
+        tmp.write_bytes((newline.join(lines) + newline).encode("utf-8"))
+        os.replace(tmp, ini)
     except OSError as exc:
+        try:
+            tmp.unlink()
+        except FileNotFoundError:
+            pass
+        except OSError as cleanup:
+            print(f"  could not remove {tmp}: {cleanup}")
         return f"FAIL  {exc}"
     return "OK"
 
@@ -1297,29 +1313,12 @@ def confirm_plan(steps: List[str], assume_yes: bool) -> bool:
     return True
 
 
-def scan_imports(py_files: List[Path]) -> Set[str]:
-    """Return the set of top-level modules imported by the given .py files."""
-    mods: Set[str] = set()
-    for f in py_files:
-        try:
-            tree = ast.parse(f.read_text(encoding="utf-8", errors="replace"))
-        except (SyntaxError, OSError):
-            continue
-        for node in ast.walk(tree):
-            if isinstance(node, ast.Import):
-                for n in node.names:
-                    mods.add(n.name.split(".")[0])
-            elif isinstance(node, ast.ImportFrom) and node.level == 0 and node.module:
-                mods.add(node.module.split(".")[0])
-    return mods
-
-
 def plugin_python() -> Optional[List[str]]:
     """Command prefix for the Python that qBittorrent runs plugins under.
 
     Unfrozen, that is the interpreter running this script. Frozen into the
-    .exe, sys.executable is the installer itself, so `sys.executable -m pip`
-    would re-launch the installer -- use the system Python instead.
+    .exe, sys.executable is the installer itself, so running it would
+    re-launch the installer -- use the system Python instead.
     """
     if not getattr(sys, "frozen", False):
         return [sys.executable]
@@ -1327,60 +1326,6 @@ def plugin_python() -> Optional[List[str]]:
     if exe is None:
         return None
     return [exe, "-3"] if Path(exe).stem.lower() == "py" else [exe]
-
-
-def sys_python_lacks(python: List[str], mod: str) -> bool:
-    """True if `mod` is not importable under the given Python."""
-    check = ("import importlib.util, sys; "
-             "sys.exit(importlib.util.find_spec(sys.argv[1]) is None)")
-    return _run(python + ["-c", check, mod]).returncode != 0
-
-
-def install_plugin_dependencies(engines_dir: Path, dry_run: bool) -> None:
-    """Scan installed plugins and pip-install any required third-party package.
-
-    Only packages on the KNOWN_THIRD_PARTY allowlist are considered, so optional
-    / Python-2 fallback imports inside plugins are never mistaken for real
-    dependencies. A package is installed only if it isn't already importable.
-    """
-    print("── Plugin Python packages ───────────────────────────────")
-    py_files = sorted(p for p in engines_dir.glob("*.py") if p.name != "__init__.py")
-    needed = scan_imports(py_files) & set(KNOWN_THIRD_PARTY)
-
-    if not needed:
-        print(f"  {'no third-party packages required':<30} OK")
-        print()
-        return
-
-    python = plugin_python()
-    if python is None:
-        print(f"  {'system Python not found':<30} SKIP  install Python, then re-run")
-        print()
-        return
-
-    missing: Set[str] = set()
-    for mod in needed:
-        if sys_python_lacks(python, mod):
-            missing.add(mod)
-
-    if not missing:
-        print(f"  {'third-party packages':<30} OK")
-        print()
-        return
-
-    for mod in sorted(missing):
-        pkg = KNOWN_THIRD_PARTY[mod]
-        if dry_run:
-            print(f"  {mod:<30} DRY  would: pip install {pkg}")
-            continue
-        print(f"  {mod:<30} installing {pkg} ...")
-        r = _run(python + ["-m", "pip", "install", "--user", pkg])
-        if r.returncode == 0:
-            print(f"  {mod:<30} OK")
-        else:
-            tail = (r.stderr.strip().splitlines() or ["pip error"])[-1]
-            print(f"  {mod:<30} FAIL  {tail}")
-    print()
 
 
 # ---------------------------------------------------------------------------
@@ -1735,6 +1680,7 @@ class Outcome:
         self.removed = 0
         self.failed = 0
         self.python_ok = True
+        self.search_failed = False  # the Search tab setting couldn't be written
         self.reopened = False
         self.needs_restart = False  # qBittorrent still running the old plugins
         self.broken: List[str] = []  # engines installed but failing to load
@@ -1883,7 +1829,20 @@ def _run_install(opts: Options,
         step("python", "skipped")
 
     closed = close_for_changes(running, opts.dry_run, step)
+    try:
+        return _finish_install(opts, step, out, location, running, closed)
+    except BaseException:
+        # Never leave qBittorrent closed because a later step failed (or the
+        # user pressed Ctrl+C); the error still reaches the caller.
+        if closed and not out.reopened:
+            reopen_after_changes(closed, running, location, opts.dry_run, step)
+        raise
 
+
+def _finish_install(opts: Options, step: Callable[[str, str], None], out: Outcome,
+                    location: QbtLocation, running: Dict[int, str], closed: bool) -> Outcome:
+    """The part of _run_install() from closing qBittorrent to the summary."""
+    engines_dir = location.engines_dir
     step("plugins", "running")
     if not engines_dir.exists():
         if opts.dry_run:
@@ -1945,10 +1904,6 @@ def _run_install(opts: Options,
     print("── Retired plugins ─────────────────────────────────────")
     retired = remove_retired(engines_dir, opts.dry_run)
     print()
-
-    # Auto-install any third-party Python packages the plugins need.
-    if not opts.skip_deps:
-        install_plugin_dependencies(engines_dir, opts.dry_run)
 
     # Start every engine the way qBittorrent will, under the Python it will
     # use. One that fails to import (a syntax this Python doesn't know, a
@@ -2022,8 +1977,8 @@ def _run_install(opts: Options,
     else:
         search_status = enable_search_tab(location.ini, opts.dry_run)
     print(f"  {'Search tab':<30} {search_status}")
-    step("search", "failed" if search_status.startswith("FAIL")
-         or "running" in search_status else "done")
+    out.search_failed = search_status.startswith("FAIL")
+    step("search", "failed" if out.search_failed or "running" in search_status else "done")
 
     out.reopened = reopen_after_changes(closed, running, location, opts.dry_run, step)
     print()
@@ -2037,7 +1992,10 @@ def _run_install(opts: Options,
     removed = len(retired)
     out.installed, out.skipped, out.removed, out.failed = ok, skip, removed, fail
     out.needs_restart = not out.reopened and bool(running or still_running)
-    out.exit_code = 1 if fail or out.broken else 0
+    # Search can't work without Python or with its tab hidden, even when
+    # every plugin file is in place. (A dry run installs no Python.)
+    search_blocked = not opts.dry_run and (not out.python_ok or out.search_failed)
+    out.exit_code = 1 if fail or out.broken or search_blocked else 0
 
     print("── Summary ─────────────────────────────────────────────")
     if framework_missing:
@@ -2078,6 +2036,9 @@ def _run_install(opts: Options,
             print("  Install it, then run this installer again.")
         elif out.broken and not out.needs_restart:
             pass  # said above; "ALL DONE" would contradict it
+        elif out.search_failed:
+            print("  ALMOST DONE — the Search tab couldn't be turned on (see above).")
+            print("  In qBittorrent, tick View > Search Engine to show it.")
         elif out.reopened:
             print("  ALL DONE — qBittorrent has been reopened. Open its Search tab")
             print("  to use the new search engines.")
@@ -2101,6 +2062,50 @@ def installed_engines(engines_dir: Path) -> List[str]:
     """This installer's engines (not the update notice) present in engines_dir."""
     names = list(REMOTE_PLUGINS) + [p.name for p in LOCAL_PLUGINS]
     return [name for name in names if (engines_dir / name).is_file()]
+
+
+def _remove_engines(opts: Options, step: Callable[[str, str], None], out: Outcome,
+                    engines_dir: Path, engines: List[str]) -> None:
+    """Delete our engines, the update notice, the install record and log."""
+    print("── Removing engines ─────────────────────────────────────")
+    step("remove", "running")
+    for filename in engines + [NOTICE_PLUGIN.name]:
+        leftovers = retired_leftovers(engines_dir, filename)
+        if not leftovers:
+            continue
+        failed = None
+        if not opts.dry_run:
+            for path in leftovers:
+                try:
+                    path.unlink()
+                except OSError as exc:
+                    failed = exc
+        if failed:
+            out.failed += 1
+            print(f"  {filename:<30} FAIL  {failed}")
+            continue
+        if filename in engines:
+            out.removed += 1
+        print(f"  {filename:<30} {'DRY   would remove' if opts.dry_run else 'REMOVED'}")
+    for extra in (engines_dir / INSTALL_RECORD, engines_dir / INSTALL_LOG):
+        if not extra.exists():
+            continue
+        if opts.dry_run:
+            print(f"  {extra.name:<30} DRY   would remove")
+            continue
+        try:
+            extra.unlink()
+            print(f"  {extra.name:<30} REMOVED")
+        except OSError as exc:
+            out.failed += 1
+            print(f"  {extra.name:<30} FAIL  {exc}")
+    if not opts.dry_run:
+        # A downloaded update the notice engine would have cleaned up later.
+        import tempfile
+        shutil.rmtree(Path(tempfile.gettempdir()) / "qbt-plugin-installer-update",
+                      ignore_errors=True)
+    step("remove", "failed" if out.failed else "done")
+    print()
 
 
 def run_uninstall(opts: Options,
@@ -2129,8 +2134,6 @@ def run_uninstall(opts: Options,
     print()
 
     engines = installed_engines(engines_dir)
-    targets = engines + [NOTICE_PLUGIN.name]
-    record = engines_dir / INSTALL_RECORD
     if not engines and not any((engines_dir / name).exists()
                                for name in (NOTICE_PLUGIN.name, INSTALL_RECORD, INSTALL_LOG)):
         print("Nothing to remove: none of this installer's engines are in that folder.")
@@ -2156,46 +2159,13 @@ def run_uninstall(opts: Options,
     # Closed first so the Search tab doesn't keep offering engines whose
     # files are gone: qBittorrent reads the list only at startup.
     closed = close_for_changes(running, opts.dry_run, step)
-
-    print("── Removing engines ─────────────────────────────────────")
-    step("remove", "running")
-    for filename in targets:
-        leftovers = retired_leftovers(engines_dir, filename)
-        if not leftovers:
-            continue
-        failed = None
-        if not opts.dry_run:
-            for path in leftovers:
-                try:
-                    path.unlink()
-                except OSError as exc:
-                    failed = exc
-        if failed:
-            out.failed += 1
-            print(f"  {filename:<30} FAIL  {failed}")
-            continue
-        if filename in engines:
-            out.removed += 1
-        print(f"  {filename:<30} {'DRY   would remove' if opts.dry_run else 'REMOVED'}")
-    for extra in (record, engines_dir / INSTALL_LOG):
-        if not extra.exists():
-            continue
-        if opts.dry_run:
-            print(f"  {extra.name:<30} DRY   would remove")
-            continue
-        try:
-            extra.unlink()
-            print(f"  {extra.name:<30} REMOVED")
-        except OSError as exc:
-            out.failed += 1
-            print(f"  {extra.name:<30} FAIL  {exc}")
-    if not opts.dry_run:
-        # A downloaded update the notice engine would have cleaned up later.
-        import tempfile
-        shutil.rmtree(Path(tempfile.gettempdir()) / "qbt-plugin-installer-update",
-                      ignore_errors=True)
-    step("remove", "failed" if out.failed else "done")
-    print()
+    try:
+        _remove_engines(opts, step, out, engines_dir, engines)
+    except BaseException:
+        # As in _run_install(): never leave qBittorrent closed.
+        if closed:
+            reopen_after_changes(closed, running, location, opts.dry_run, step)
+        raise
 
     if closed or (running and opts.dry_run):
         print("── qBittorrent ──────────────────────────────────────────")
@@ -2251,7 +2221,7 @@ def main() -> None:
     )
     parser.add_argument(
         "--skip-deps", action="store_true",
-        help="Skip the dependency preflight and auto-install steps."
+        help="Skip the Python and qBittorrent preflight checks."
     )
     parser.add_argument(
         "--pause", action="store_true",

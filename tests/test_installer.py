@@ -9,6 +9,7 @@ test covers the real install end to end.
 import json
 import socket
 import sys
+import types
 from pathlib import Path
 
 import pytest
@@ -91,6 +92,157 @@ def test_search_tab_dry_run_writes_nothing(tmp_path):
     before = ini.read_bytes()
     assert core.enable_search_tab(ini, dry_run=True).startswith("DRY")
     assert ini.read_bytes() == before
+
+
+def test_search_tab_non_utf8_file_fails_and_is_left_alone(tmp_path):
+    ini = tmp_path / "qBittorrent.ini"
+    data = INI.replace("C:/Users/Example", "C:/Users/Jos\xe9").encode("cp1252")
+    ini.write_bytes(data)
+    assert core.enable_search_tab(ini, dry_run=False).startswith("FAIL")
+    assert ini.read_bytes() == data
+
+
+def test_search_tab_keeps_crlf_and_separators_inside_values(tmp_path):
+    ini = tmp_path / "qBittorrent.ini"
+    # Characters str.splitlines() would also split on, inside one value.
+    text = INI.replace("General\\Locale=en", "General\\Note=a\x0cb\x1ec\u2028d").replace("\n", "\r\n")
+    ini.write_bytes(text.encode("utf-8"))
+    assert core.enable_search_tab(ini, dry_run=False) == "OK"
+    assert ini.read_bytes() == text.replace("SearchEnabled=false", "SearchEnabled=true").encode("utf-8")
+
+
+def test_search_tab_failed_write_leaves_settings_intact(tmp_path, monkeypatch):
+    ini = tmp_path / "qBittorrent.ini"
+    ini.write_text(INI, encoding="utf-8")
+    before = ini.read_bytes()
+
+    def refuse(src, dst):
+        raise PermissionError("locked")
+    monkeypatch.setattr(core.os, "replace", refuse)
+    assert core.enable_search_tab(ini, dry_run=False).startswith("FAIL")
+    assert ini.read_bytes() == before
+    assert list(tmp_path.iterdir()) == [ini]  # no .tmp left behind
+
+
+# ---------------------------------------------------------------------------
+# run_install(): qBittorrent comes back, and the exit code tells the truth
+# ---------------------------------------------------------------------------
+
+@pytest.fixture
+def fake_install(tmp_path, monkeypatch):
+    """A run with no network, Python check or real qBittorrent. Set
+    `.running` to pretend qBittorrent is open; `.launched` records reopens."""
+    state = types.SimpleNamespace(running={}, launched=[], ini=None,
+                                  engines=tmp_path / "nova3" / "engines")
+    monkeypatch.setattr(core, "preflight", lambda: False)
+    monkeypatch.setattr(core, "locate_qbittorrent", lambda override=None: core.QbtLocation(
+        state.engines, state.ini, "qbittorrent.exe", "standard"))
+    monkeypatch.setattr(core, "qbittorrent_processes", lambda: dict(state.running))
+    monkeypatch.setattr(core, "close_qbittorrent",
+                        lambda pids, timeout=30: state.running.clear() or True)
+    monkeypatch.setattr(core, "launch_qbittorrent", lambda exe: state.launched.append(exe) or True)
+    monkeypatch.setattr(core, "download", lambda *args, **kwargs: "OK")
+    monkeypatch.setattr(core, "check_engines_load", lambda *args: {})
+    monkeypatch.setattr(core, "blocked_engines", lambda *args: {})
+    return state
+
+
+def run(opts=None):
+    return core.run_install(opts or core.Options(yes=True), confirm=lambda steps: True)
+
+
+def test_install_reopens_qbittorrent_once(fake_install):
+    fake_install.running = {1234: r"C:\qBittorrent\qbittorrent.exe"}
+    out = run()
+    assert out.exit_code == 0 and out.reopened
+    assert fake_install.launched == [r"C:\qBittorrent\qbittorrent.exe"]
+
+
+def test_install_reopens_qbittorrent_when_a_step_crashes(fake_install, monkeypatch):
+    fake_install.running = {1234: r"C:\qBittorrent\qbittorrent.exe"}
+
+    def crash(*args, **kwargs):
+        raise RuntimeError("disk on fire")
+    monkeypatch.setattr(core, "remove_retired", crash)
+    with pytest.raises(RuntimeError, match="disk on fire"):
+        run()
+    assert fake_install.launched == [r"C:\qBittorrent\qbittorrent.exe"]
+
+
+def test_install_fails_when_python_could_not_be_installed(fake_install, monkeypatch):
+    monkeypatch.setattr(core, "preflight", lambda: True)
+    monkeypatch.setattr(core, "install_python", lambda dry_run: None)
+    out = run()
+    assert not out.python_ok and out.exit_code == 1
+
+
+def test_install_fails_when_the_search_tab_could_not_be_turned_on(fake_install, capsys):
+    fake_install.ini = fake_install.engines.parent.parent / "qBittorrent.ini"
+    fake_install.ini.write_bytes("[Preferences]\nX=Jos\xe9\n".encode("cp1252"))
+    out = run()
+    assert out.search_failed and out.exit_code == 1
+    assert "ALL DONE" not in capsys.readouterr().out
+
+
+def test_uninstall_reopens_qbittorrent_when_removal_crashes(fake_install, monkeypatch):
+    fake_install.engines.mkdir(parents=True)
+    (fake_install.engines / "piratebay.py").write_text("x")
+    fake_install.running = {1234: r"C:\qBittorrent\qbittorrent.exe"}
+
+    def crash(*args, **kwargs):
+        raise RuntimeError("disk on fire")
+    monkeypatch.setattr(core, "retired_leftovers", crash)
+    with pytest.raises(RuntimeError, match="disk on fire"):
+        core.run_uninstall(core.Options(yes=True), confirm=lambda steps: True)
+    assert fake_install.launched == [r"C:\qBittorrent\qbittorrent.exe"]
+
+
+# ---------------------------------------------------------------------------
+# Finding programs: newest Python, nothing from the current folder
+# ---------------------------------------------------------------------------
+
+def test_registered_pythons_newest_version_first(monkeypatch):
+    installs = {"3.9": r"C:\Py\Python39\python.exe", "3.13": r"C:\Py\Python313\python.exe",
+                "3.12-32": r"C:\Py\Python312-32\python.exe"}
+
+    class Key:
+        def __init__(self, path):
+            self.path = path
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+    winreg = types.ModuleType("winreg")
+    winreg.HKEY_CURRENT_USER, winreg.HKEY_LOCAL_MACHINE = "HKCU", "HKLM"
+
+    def open_key(parent, sub):
+        if parent == "HKLM":
+            raise OSError("no machine-wide installs")
+        return Key(sub)
+
+    def enum_key(key, i):
+        if i >= len(installs):
+            raise OSError("no more")
+        return list(installs)[i]
+
+    def query_value(key, name):
+        return installs[key.path.split("\\")[0]], 1
+
+    winreg.OpenKey, winreg.EnumKey, winreg.QueryValueEx = open_key, enum_key, query_value
+    monkeypatch.setitem(sys.modules, "winreg", winreg)
+    assert core._registered_pythons() == [installs["3.13"], installs["3.12-32"], installs["3.9"]]
+
+
+def test_which_ignores_the_current_folder(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(core.shutil, "which", lambda name: str(tmp_path / (name + ".exe")))
+    assert core._which("py") is None
+    elsewhere = tmp_path / "Programs" / "py.exe"
+    monkeypatch.setattr(core.shutil, "which", lambda name: str(elsewhere))
+    assert core._which("py") == str(elsewhere)
 
 
 # ---------------------------------------------------------------------------
