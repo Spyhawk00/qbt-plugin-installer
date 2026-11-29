@@ -1,4 +1,4 @@
-# VERSION: 1.0
+# VERSION: 1.1
 # AUTHORS: Custom plugin for qBittorrent
 #
 # Searches Sukebei (sukebei.nyaa.si), the adult sister site of Nyaa. Same page
@@ -7,6 +7,7 @@
 # the user types, in the "All categories" or "Movies"/"Anime" selections.
 
 import re
+import sys
 from concurrent.futures import ThreadPoolExecutor
 from html import unescape
 from urllib.request import Request, urlopen
@@ -29,7 +30,9 @@ class sukebei:
     _ROW = re.compile(r'<tr class="(?:default|success|danger)">(.*?)</tr>', re.S)
     _TITLE = re.compile(r'<a href="(/view/\d+)" title="([^"]*)"')
     _MAGNET = re.compile(r'href="(magnet:\?[^"]+)"')
-    _CELLS = re.compile(r'<td class="text-center"[^>]*>\s*([^<\s][^<]*?)\s*</td>')
+    # Only attribute-less cells: the date cell (<td class="text-center"
+    # data-timestamp=...>) would otherwise shift seeders into leechers.
+    _CELLS = re.compile(r'<td class="text-center">\s*([^<\s][^<]*?)\s*</td>')
     _STAMP = re.compile(r'data-timestamp="(\d+)"')
 
     def _fetch(self, page_url):
@@ -37,7 +40,8 @@ class sukebei:
             req = Request(page_url, headers={'User-Agent': self._UA})
             with urlopen(req, timeout=self._TIMEOUT) as resp:
                 return resp.read().decode('utf-8', 'replace')
-        except Exception:  # pylint: disable=broad-exception-caught
+        except Exception as exc:  # pylint: disable=broad-exception-caught
+            print(f'sukebei: {exc}', file=sys.stderr)
             return ''
 
     @staticmethod

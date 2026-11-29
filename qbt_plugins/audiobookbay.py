@@ -1,4 +1,4 @@
-# VERSION: 1.0
+# VERSION: 1.1
 # AUTHORS: nKlido
 #
 # PATCHED for this installer (v1.0), rewritten from upstream v0.4:
@@ -17,6 +17,7 @@
 #     does not treat as a result. Nothing is printed when no mirror answers.
 
 import re
+import sys
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from html import unescape
@@ -64,7 +65,8 @@ class audiobookbay:
             req = Request(url, headers={'User-Agent': self._UA})
             with urlopen(req, timeout=self._TIMEOUT) as resp:
                 return resp.read().decode('utf-8', 'replace')
-        except Exception:  # pylint: disable=broad-exception-caught
+        except Exception as exc:  # pylint: disable=broad-exception-caught
+            print(f'audiobookbay: {exc}', file=sys.stderr)
             return ''
 
     def _page_url(self, base, what, page):

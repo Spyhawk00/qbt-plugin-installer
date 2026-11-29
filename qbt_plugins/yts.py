@@ -1,4 +1,4 @@
-# VERSION: 1.2
+# VERSION: 1.3
 # AUTHORS: Custom plugin for qBittorrent
 #
 # Uses the official YTS JSON API (/api/v2/list_movies.json) to search for movie
@@ -18,13 +18,17 @@
 # that host is tried first: it serves the same JSON, it is not one of the
 # domains DNS filters carry, and it is where the site says the API is going.
 # The yts.* mirrors stay behind it as a fallback.
+#
+# v1.3: each request has a timeout, so a host that stalls moves on to the
+# next one instead of holding the search.
 
 import json
+import sys
 import urllib.parse
+from urllib.request import Request, urlopen
 
 try:
     from novaprinter import prettyPrinter
-    from helpers import retrieve_url
 except ImportError:
     pass
 
@@ -44,6 +48,8 @@ class yts:
     _API_HOSTS = ['movies-api.accel.li', 'yts.gg', 'yts.rs', 'yts.am', 'yts.mx']
     _LIMIT = 50
     _MAX_PAGES = 3
+    _TIMEOUT = 10
+    _UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:126.0) Gecko/20100101 Firefox/126.0'
 
     def _fetch(self, host, what, page):
         """Return parsed JSON for one page from one host, or None on failure."""
@@ -52,14 +58,13 @@ class yts:
             f'&sort_by=seeds&limit={self._LIMIT}&page={page}'
         )
         try:
-            raw = retrieve_url(api_url)
-        except Exception:
+            req = Request(api_url, headers={'User-Agent': self._UA})
+            with urlopen(req, timeout=self._TIMEOUT) as resp:
+                data = json.loads(resp.read().decode('utf-8', 'replace'))
+        except Exception as exc:  # pylint: disable=broad-exception-caught
+            print(f'yts ({host}): {exc}', file=sys.stderr)
             return None
-        if not raw:
-            return None
-        try:
-            data = json.loads(raw)
-        except (ValueError, TypeError):
+        if not isinstance(data, dict):
             return None
         return data if data.get('status') == 'ok' else None
 
@@ -127,16 +132,19 @@ class yts:
                     else:
                         continue
 
-                    prettyPrinter({
-                        'engine_url': self.url,
-                        'name': label,
-                        'desc_link': desc_link,
-                        'link': link,
-                        'size': size,
-                        'seeds': seeds,
-                        'leech': peers,
-                        'pub_date': -1,
-                    })
+                    try:
+                        prettyPrinter({
+                            'engine_url': self.url,
+                            'name': label,
+                            'desc_link': desc_link,
+                            'link': link,
+                            'size': size,
+                            'seeds': seeds,
+                            'leech': peers,
+                            'pub_date': -1,
+                        })
+                    except ValueError:  # a '|' in a site-supplied field: skip this row
+                        continue
 
             # Stop if we've paged past all results
             movie_count = (data.get('data') or {}).get('movie_count', 0)

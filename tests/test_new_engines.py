@@ -11,12 +11,23 @@ from urllib.parse import parse_qs, urlsplit
 import pytest
 
 
+def strict_printer(rows):
+    """Like novaprinter 1.56's prettyPrinter: a '|' in any field but the
+    (percent-encoded) name raises ValueError instead of printing the row."""
+    def print_row(row):
+        for key, value in row.items():
+            if key != 'name' and '|' in str(value):
+                raise ValueError(f'found unexpected delimiter character (|) in value. Key: "{key}".')
+        rows.append(row)
+    return print_row
+
+
 @pytest.fixture
 def engine(monkeypatch):
     def load(name, bodies):
         rows, requests, downloads = [], [], []
         printer = types.ModuleType('novaprinter')
-        printer.prettyPrinter = rows.append
+        printer.prettyPrinter = strict_printer(rows)
         helpers = types.ModuleType('helpers')
         helpers.download_file = lambda url: downloads.append(url) or 'downloaded.torrent ' + url
         monkeypatch.setitem(sys.modules, 'novaprinter', printer)
@@ -30,7 +41,10 @@ def engine(monkeypatch):
         def get(request, timeout):
             requests.append(request.full_url)
             assert timeout == getattr(getattr(module, name), '_TIMEOUT', 10)
-            return io.BytesIO(next(pending))
+            body = next(pending)
+            if isinstance(body, Exception):
+                raise body
+            return io.BytesIO(body)
 
         monkeypatch.setattr(module, 'urlopen', get)
         return getattr(module, name)(), rows, requests, downloads
@@ -273,3 +287,109 @@ def test_limetorrents_retries_a_stalled_page_and_gives_up_after_three(monkeypatc
     assert len(calls) == 2
     assert obj._get_page('https://x/2') == ''
     assert len(calls) == 5
+
+
+SUKEBEI_ROW = '''<tr class="default">
+<td><a href="/?c=2_2" title="Real Life - Videos"><img src="/static/img/icons/sukebei/2_2.png" class="category-icon"></a></td>
+<td colspan="2"><a href="/view/4774560" title="Example &amp; title 1080p">Example &amp; title 1080p</a></td>
+<td class="text-center">
+<a href="/download/4774560.torrent"><i class="fa fa-fw fa-download"></i></a>
+<a href="magnet:?xt=urn:btih:28658cb72fade79747393a475deab74c407fb8b6&amp;dn=Example"><i class="fa fa-fw fa-magnet"></i></a>
+</td>
+<td class="text-center">2.7 GiB</td>
+<td class="text-center" data-timestamp="1795968939">2026-11-29 16:15</td>
+
+<td class="text-center">22</td>
+<td class="text-center">14</td>
+<td class="text-center">95</td>
+</tr>'''
+
+
+def test_sukebei_reads_seeders_and_leechers_past_the_date_cell(engine):
+    page = ('<table>' + SUKEBEI_ROW + '</table>').encode()
+    obj, rows, requests, _ = engine('sukebei', [page, b''])
+    obj.search('example')
+    assert len(requests) == 2 and len(rows) == 1
+    row = rows[0]
+    assert (row['size'], row['seeds'], row['leech']) == ('2.7 GiB', 22, 14)
+    assert row['pub_date'] == 1795968939
+    assert row['name'] == 'Example & title 1080p'
+    assert row['link'].endswith('&dn=Example')
+
+
+THERARBG_ROW = '''<tr class="list-entry"><td class="c"><img alt="Movies" src="/cat.gif"> </td>
+<td class="n"><a href="/post-detail/93060b/schindlers-list-1993/" title="Schindlers.List.1993">Schindlers.List.1993</a>
+<a class="mq" href="/imdb-detail/tt0108052/">M.Q.A</a></td>
+<td class="k"><a href="/get-posts/category:Movies/">Movies</a></td>
+<td class="d">2026-11-20</td><td class="t">1 week, 2 days</td><td class="s">33.0&nbsp;GB</td>
+<td class="se">37</td><td class="le">20</td></tr>'''
+
+
+def test_therarbg_reads_date_size_and_peers(engine):
+    page = ('<table>' + THERARBG_ROW + '</table>').encode()
+    obj, rows, requests, _ = engine('therarbg', [page, page, page])
+    obj.search('Schindlers%20List')
+    assert len(requests) == 3 and len(rows) == 1  # pages repeat; one row
+    row = rows[0]
+    assert row['name'] == 'Schindlers.List.1993 (Movies)'
+    assert row['pub_date'] == 1795132800  # Nov 20, 2026, 00:00 UTC
+    assert (row['size'], row['seeds'], row['leech']) == ('33.0 GB', '37', '20')
+    assert row['link'] == row['desc_link'] == 'https://therarbg.com/post-detail/93060b/schindlers-list-1993/'
+
+
+@pytest.mark.parametrize('what, keywords', [
+    ('Schindlers%20List', 'keywords:Schindlers+List/'),
+    ('Face/Off', 'keywords:Face%2FOff/'),     # nova2 leaves '/' unencoded
+    ('C%23', 'keywords:C%23/'),                 # '#' must not cut the URL
+    ('Am%C3%A9lie', 'keywords:Am%C3%A9lie/'),
+])
+def test_therarbg_encodes_the_query_into_the_path(engine, what, keywords):
+    obj, _, requests, _ = engine('therarbg', [b'', b'', b''])
+    obj.search(what)
+    assert all(keywords in url for url in requests)
+
+
+def test_therarbg_download_unescapes_the_magnet(engine, capsys):
+    page = b'<a href="magnet:?xt=urn:btih:abc&amp;dn=Example&amp;tr=udp%3A%2F%2Ft">Magnet</a>'
+    obj, _, requests, _ = engine('therarbg', [page])
+    obj.download_torrent('https://therarbg.com/post-detail/1/x/')
+    assert capsys.readouterr().out == 'magnet:?xt=urn:btih:abc&dn=Example&tr=udp%3A%2F%2Ft https://therarbg.com/post-detail/1/x/\n'
+    assert len(requests) == 1
+
+
+def test_fetch_failures_are_reported_on_stderr(engine, capsys):
+    obj, rows, _, _ = engine('sukebei', [TimeoutError('timed out'), TimeoutError('timed out')])
+    obj.search('example')
+    assert not rows
+    assert 'sukebei: timed out' in capsys.readouterr().err
+
+
+# One result per engine whose link or page URL contains '|', which
+# novaprinter 1.56 refuses, followed by a good one that must still print.
+PIPE_BODIES = {
+    'animetosho': json.dumps([
+        {'title': 'bad', 'magnet_uri': 'magnet:?xt=urn:btih:a&dn=a|b'},
+        {'title': 'bad date', 'magnet_uri': 'magnet:?xt=urn:btih:b', 'timestamp': 'soon'},
+        {'title': 'good', 'magnet_uri': 'magnet:?xt=urn:btih:c', 'timestamp': 1795968939},
+    ]),
+    'nekobt': json.dumps({'data': [
+        {'title': 'bad', 'magnet': 'magnet:?xt=urn:btih:a&dn=a|b'},
+        {'title': 'good', 'magnet': 'magnet:?xt=urn:btih:c', 'id': 7},
+    ]}),
+    'yts': json.dumps({'status': 'ok', 'data': {'movie_count': 2, 'movies': [
+        {'title': 'Bad', 'url': 'https://yts.mx/movies/bad|x', 'torrents': [{'hash': 'a' * 40}]},
+        {'title': 'Good', 'url': 'https://yts.mx/movies/good', 'torrents': [{'hash': 'c' * 40}]},
+    ]}}),
+    'tokyotosho': '<rss><channel>' + TOKYO_ITEM.replace(
+        'details.php?id=123', 'details.php?id=1|2').replace('0123456789abcdef', 'fedcba9876543210') + TOKYO_ITEM
+        + '</channel></rss>',
+}
+
+
+@pytest.mark.parametrize('name', sorted(PIPE_BODIES))
+def test_one_bad_result_does_not_end_the_list(engine, name):
+    obj, rows, requests, _ = engine(name, [PIPE_BODIES[name].encode()])
+    obj.search('example')
+    assert len(requests) == 1
+    assert len(rows) == 1
+    assert all('|' not in str(v) for k, v in rows[0].items() if k != 'name')

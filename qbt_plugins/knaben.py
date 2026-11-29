@@ -1,4 +1,4 @@
-# VERSION: 1.0
+# VERSION: 1.1
 # AUTHORS: Custom plugin for qBittorrent
 #
 # Searches Knaben (knaben.org), an English-language index that collects
@@ -11,6 +11,7 @@
 # often a third of the hits, and this installer ships English sites only.
 
 import json
+import sys
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from urllib.parse import quote, unquote
@@ -60,7 +61,8 @@ class knaben:
                           headers={'User-Agent': self._UA, 'Content-Type': 'application/json'})
             with urlopen(req, timeout=self._TIMEOUT) as resp:
                 return json.loads(resp.read().decode('utf-8', 'replace'))
-        except Exception:  # pylint: disable=broad-exception-caught
+        except Exception as exc:  # pylint: disable=broad-exception-caught
+            print(f'knaben: {exc}', file=sys.stderr)
             return {}
 
     @staticmethod
@@ -96,7 +98,7 @@ class knaben:
     def search(self, what, cat='all'):
         what = unquote(what).strip()
         categories = self.supported_categories.get(cat)
-        search_page = f'{self.url}/search/{quote(what)}/0/1/seeders'
+        search_page = f'{self.url}/search/{quote(what, safe="")}/0/1/seeders'
         seen = set()
 
         first = self._query(what, categories, 0)

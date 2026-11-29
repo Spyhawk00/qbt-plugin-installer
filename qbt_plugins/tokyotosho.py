@@ -1,4 +1,4 @@
-# VERSION: 1.0
+# VERSION: 1.1
 # AUTHORS: qBittorrent Search Plugin Installer contributors
 # RSS search works where the HTML search is challenged. A new module name
 # avoids the incompatible retired tokyotoshokan plugin. One request, 200 rows.
@@ -56,9 +56,12 @@ class tokyotosho:
                 stamp = int(parsedate_to_datetime(item.findtext('pubDate')).timestamp())
             except (ValueError, TypeError, AttributeError):
                 stamp = -1
-            prettyPrinter({
-                'name': title, 'link': link, 'size': size[1].strip() if size else '-1',
-                'seeds': -1, 'leech': -1, 'engine_url': self.url,
-                'desc_link': (item.findtext('guid') or self.url).strip(),
-                'pub_date': stamp,
-            })
+            try:
+                prettyPrinter({
+                    'name': title, 'link': link, 'size': size[1].strip() if size else '-1',
+                    'seeds': -1, 'leech': -1, 'engine_url': self.url,
+                    'desc_link': (item.findtext('guid') or self.url).strip(),
+                    'pub_date': stamp,
+                })
+            except ValueError:  # a '|' in a site-supplied field: skip this row
+                continue

@@ -1,4 +1,4 @@
-# VERSION: 1.0
+# VERSION: 1.1
 # AUTHORS: Custom plugin for qBittorrent
 #
 # Searches EZTV (eztvx.to) for TV episodes through its JSON API. EZTV's own
@@ -10,6 +10,7 @@
 # no results. Checked October 2026.
 
 import json
+import sys
 from concurrent.futures import ThreadPoolExecutor
 from urllib.parse import quote, unquote
 from urllib.request import Request, urlopen
@@ -35,7 +36,8 @@ class eztv_api:
             req = Request(request_url, headers={'User-Agent': self._UA})
             with urlopen(req, timeout=self._TIMEOUT) as resp:
                 return json.loads(resp.read().decode('utf-8', 'replace'))
-        except Exception:  # pylint: disable=broad-exception-caught
+        except Exception as exc:  # pylint: disable=broad-exception-caught
+            print(f'eztv_api: {exc}', file=sys.stderr)
             return {}
 
     def _shows(self, what):
@@ -43,7 +45,7 @@ class eztv_api:
         query = what.lower()
         if not query:
             return []
-        data = self._get_json(self._IMDB.format(quote(query[0], safe=''), quote(query)))
+        data = self._get_json(self._IMDB.format(quote(query[0], safe=''), quote(query, safe='')))
         ids = []
         for item in data.get('d') or []:
             if item.get('qid') in ('tvSeries', 'tvMiniSeries') and str(item.get('id', '')).startswith('tt'):

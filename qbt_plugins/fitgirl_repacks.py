@@ -1,4 +1,4 @@
-# VERSION: 2.0
+# VERSION: 2.1
 # AUTHORS: Custom plugin for qBittorrent
 #
 # Searches FitGirl Repacks (fitgirl-repacks.site) via its public WordPress
@@ -11,16 +11,21 @@
 # json.loads("") and qBittorrent reported "search engine failed".
 #
 # Verified working: June 2026 (fitgirl-repacks.site WP REST API)
+#
+# v2.1: requests have a timeout, and the JSON is no longer passed through
+# helpers.retrieve_url's HTML unescaping, which could turn an escaped quote
+# inside a post into a raw one and break json.loads.
 
 import json
 import re
 import html
+import sys
 import urllib.parse
 from datetime import datetime, timezone
+from urllib.request import Request, urlopen
 
 try:
     from novaprinter import prettyPrinter
-    from helpers import retrieve_url
 except ImportError:
     pass
 
@@ -33,6 +38,8 @@ class fitgirl_repacks:
     _API = 'https://fitgirl-repacks.site/wp-json/wp/v2/posts'
     _PER_PAGE = 50
     _MAX_PAGES = 2
+    _TIMEOUT = 15
+    _UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:126.0) Gecko/20100101 Firefox/126.0'
 
     _MAGNET_RE = re.compile(r'magnet:\?xt=urn:btih:[^"\'<\s]+')
     _SIZE_RE = re.compile(
@@ -63,16 +70,11 @@ class fitgirl_repacks:
             )
 
             try:
-                raw = retrieve_url(api_url)
-            except Exception:
-                break
-
-            if not raw:
-                break
-
-            try:
-                posts = json.loads(raw)
-            except (ValueError, TypeError):
+                req = Request(api_url, headers={'User-Agent': self._UA})
+                with urlopen(req, timeout=self._TIMEOUT) as resp:
+                    posts = json.loads(resp.read().decode('utf-8', 'replace'))
+            except Exception as exc:  # pylint: disable=broad-exception-caught
+                print(f'fitgirl_repacks: {exc}', file=sys.stderr)
                 break
 
             if not isinstance(posts, list) or not posts:
