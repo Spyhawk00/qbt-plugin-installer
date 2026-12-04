@@ -20,6 +20,15 @@ To release: merge the "release PR" release-please keeps open. That tags
 Versions before 1.2.0 were not numbered when they shipped; 1.0.0 and 1.1.0
 are assigned after the fact so the history reads in order.
 
+## [1.4.3](https://github.com/Spyhawk00/qbt-plugin-installer/compare/v1.4.2...v1.4.3) (2026-12-04)
+
+
+### Bug Fixes
+
+* always reopen qBittorrent, safer settings edit, keyboard access ([8d38791](https://github.com/Spyhawk00/qbt-plugin-installer/commit/8d38791562e98ffcae83c702f36d47db6dc974c0))
+* **engines:** sukebei seeders, therarbg dates, timeouts and bad rows ([b3607d3](https://github.com/Spyhawk00/qbt-plugin-installer/commit/b3607d3852d5e5eea3ffed2493aa62c3362b34f4))
+* keep academictorrents results when one detail page fails ([#7](https://github.com/Spyhawk00/qbt-plugin-installer/issues/7)) ([62a73ed](https://github.com/Spyhawk00/qbt-plugin-installer/commit/62a73eddca4da1796126eefc0dc502d632fae957))
+
 ## [1.4.2](https://github.com/Spyhawk00/qbt-plugin-installer/compare/v1.4.1...v1.4.2) (2026-10-31)
 
 
