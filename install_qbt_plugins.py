@@ -98,7 +98,17 @@ little or nothing, and that is the site, not the plugin.
                          adult sister site (sukebei.nyaa.si): no Cloudflare,
                          same page layout as nyaa.si, 150 results in ~4 s with
                          magnets, seeds, size and date. Adult content.
-  ✔  Academic Torrents — community plugin (LightDestory). 21 results
+  ✔  Academic Torrents — PATCHED local copy of LightDestory's v1.4 (v2.0).
+                         21 results ("imagenet"). It reads the site's
+                         catalogue (cached for a day), then each match's
+                         detail page for seeds and date. Upstream had no
+                         timeouts, and in December 2026 about one search in
+                         three died with IncompleteRead when a single detail
+                         page broke off mid-read, losing the rest. Now each
+                         request has a timeout and one retry, a failed page
+                         only loses that row's seeds/date, at most 100 detail
+                         pages are read (8 at a time), and a failed catalogue
+                         download falls back to the cached copy.
   ✔  1337x            — CUSTOM plugin (leetx.py, class leetx), v1.1.
                          October 29: both 1337x.to and the previously working
                          www.1337xx.to mirror now challenge requests. Briefly
@@ -394,11 +404,6 @@ REMOTE_PLUGINS: Dict[str, Tuple[str, str]] = {
         "7c7c8a54249e5f2ce237df6421a735a5c1bd7acefd1304d736ee8f925fd6031b",
     ),
     # Community plugins
-    "academictorrents.py": (
-        "https://raw.githubusercontent.com/LightDestory/qBittorrent-Search-Plugins"
-        "/025489a1cdcdbca2932279993bf409bc5276489a/src/engines/academictorrents.py",
-        "5a4e025814e1fc8ae97a6c267fb706e03976fef1b629cb63eeb9944ebd9b49d3",
-    ),
     "snowfl.py": (
         "https://raw.githubusercontent.com/LightDestory/qBittorrent-Search-Plugins"
         "/1cc1dd5966ef87b1227dcf049a5501c4c649724c/src/engines/snowfl.py",
@@ -455,6 +460,7 @@ LOCAL_PLUGINS = [
     SCRIPT_DIR / "qbt_plugins" / "limetorrents.py",  # PATCHED: timeout + retry for pages the site stalls
     SCRIPT_DIR / "qbt_plugins" / "fosstorrents.py",  # CUSTOM: published torrent catalogue and project categories
     SCRIPT_DIR / "qbt_plugins" / "tsukihime.py",  # CUSTOM: English-tagged API results, no per-release requests
+    SCRIPT_DIR / "qbt_plugins" / "academictorrents.py",  # PATCHED: timeouts, one bad detail page no longer ends the search
 ]
 
 # Not a search engine, so kept out of LOCAL_PLUGINS and every engine count:
