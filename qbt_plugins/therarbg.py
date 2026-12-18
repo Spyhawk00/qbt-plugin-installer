@@ -1,4 +1,4 @@
-# VERSION: 2.1
+# VERSION: 2.2
 # AUTHORS: BurningMop (burning.mop@yandex.com)
 #
 # PATCHED for this installer (v2.1), rewritten from upstream v1.3:
@@ -16,6 +16,9 @@
 #   * v2.1: dates come from the "d" column (the site dropped the data-order
 #     attributes they were read from), every request has a timeout, and the
 #     query is URL-encoded so '#', '?' or '/' can't cut the search URL short.
+#   * v2.2: search pages now answer a cookie-less request with a "Searching..."
+#     stub whose script sets the cookie tgok=1 and reloads. A plugin runs no
+#     script, so it saw no rows at all; every request now sends that cookie.
 
 import re
 import sys
@@ -44,6 +47,8 @@ class therarbg:
     _MAX_PAGES = 3
     _TIMEOUT = 15
     _UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:126.0) Gecko/20100101 Firefox/126.0'
+    # The cookie the site's "Searching..." stub page sets before reloading.
+    _COOKIE = 'tgok=1'
 
     _ROW_RE = re.compile(r'<tr class="list-entry">(.*?)</tr>', re.S)
     _CELL_RE = re.compile(r'<td\b[^>]*>(.*?)</td>', re.S)
@@ -69,7 +74,7 @@ class therarbg:
 
     def _fetch(self, url):
         try:
-            req = Request(url, headers={'User-Agent': self._UA})
+            req = Request(url, headers={'User-Agent': self._UA, 'Cookie': self._COOKIE})
             with urlopen(req, timeout=self._TIMEOUT) as resp:
                 return resp.read().decode('utf-8', 'replace')
         except Exception as exc:  # pylint: disable=broad-exception-caught
