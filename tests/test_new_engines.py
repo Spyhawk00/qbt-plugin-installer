@@ -349,6 +349,26 @@ def test_therarbg_encodes_the_query_into_the_path(engine, what, keywords):
     assert all(keywords in url for url in requests)
 
 
+def test_therarbg_sends_the_cookie_the_searching_stub_sets(engine, monkeypatch):
+    # Dec 2026: without the tgok=1 cookie the site answers every search with
+    # a "Searching..." page whose script sets it and reloads, so no rows.
+    obj, _, _, _ = engine('therarbg', [])
+    page = ('<table>' + THERARBG_ROW + '</table>').encode()
+    stub = b'<title>Searching...</title><script>document.cookie="tgok=1"</script>'
+    cookies = []
+
+    def get(request, timeout):
+        cookies.append(request.get_header('Cookie'))
+        return io.BytesIO(page if request.get_header('Cookie') == 'tgok=1' else stub)
+
+    monkeypatch.setitem(obj._fetch.__globals__, 'urlopen', get)
+    rows = []
+    monkeypatch.setitem(obj.search.__globals__, 'prettyPrinter', rows.append)
+    obj.search('ubuntu')
+    assert cookies and all(c == 'tgok=1' for c in cookies)
+    assert len(rows) == 1
+
+
 def test_therarbg_download_unescapes_the_magnet(engine, capsys):
     page = b'<a href="magnet:?xt=urn:btih:abc&amp;dn=Example&amp;tr=udp%3A%2F%2Ft">Magnet</a>'
     obj, _, requests, _ = engine('therarbg', [page])

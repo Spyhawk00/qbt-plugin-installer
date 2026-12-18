@@ -34,14 +34,17 @@ little or nothing, and that is the site, not the plugin.
                          ("naruto")
   ✔  SubsPlease       — community plugin (kli885), anime simulcasts. 378
                          results ("naruto")
-  ✔  TheRARBG         — REWRITTEN local copy of BurningMop's v1.3 (v2.1).
+  ✔  TheRARBG         — REWRITTEN local copy of BurningMop's v1.3 (v2.2).
                          150 results in ~2 s. The site retitled its results
                          page, and upstream only parsed pages titled "Search
                          for ...", so it returned nothing. Upstream also
                          fetched a detail page per row from an unbounded
                          thread loop. Now: 3 pages in parallel, magnet
                          resolved on download. This is the RARBG successor;
-                         the original shut down in 2023.
+                         the original shut down in 2023. Dec 2026 (v2.2): the
+                         site added a cookie check (a "Searching..." page
+                         that sets tgok=1 and reloads); the plugin now sends
+                         that cookie; without it every search was empty.
   ✔  snowfl            — community plugin (LightDestory). ADDED Sept 2026.
                          136 results, magnet links. A meta-search: it rate
                          limits under concurrent queries and returns zero for
