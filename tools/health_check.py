@@ -45,7 +45,7 @@ QUERIES = {
     "subsplease": "naruto",
     "animetosho": "naruto",
     "nekobt": "naruto",
-    "eztv_api": "batman",
+    "eztv_api": "severance",  # "batman" only matches a 1966 show EZTV lacks
     "sukebei": "test",
     "yts": "batman",
     "fitgirl_repacks": "cyberpunk",

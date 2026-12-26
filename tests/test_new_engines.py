@@ -317,24 +317,68 @@ def test_sukebei_reads_seeders_and_leechers_past_the_date_cell(engine):
     assert row['link'].endswith('&dn=Example')
 
 
-THERARBG_ROW = '''<tr class="list-entry"><td class="c"><img alt="Movies" src="/cat.gif"> </td>
-<td class="n"><a href="/post-detail/93060b/schindlers-list-1993/" title="Schindlers.List.1993">Schindlers.List.1993</a>
-<a class="mq" href="/imdb-detail/tt0108052/">M.Q.A</a></td>
-<td class="k"><a href="/get-posts/category:Movies/">Movies</a></td>
-<td class="d">2026-11-20</td><td class="t">1 week, 2 days</td><td class="s">33.0&nbsp;GB</td>
-<td class="se">37</td><td class="le">20</td></tr>'''
+def therarbg_page(*items):
+    return json.dumps({'page_size': 50, 'results': list(items)}).encode()
 
 
-def test_therarbg_reads_date_size_and_peers(engine):
-    page = ('<table>' + THERARBG_ROW + '</table>').encode()
+THERARBG_ITEM = {'pk': '93060b', 'n': "Schindler's.List.1993", 'c': 'Movies', 's': 35433480192,
+                 'se': 37, 'le': 0, 'a': 1795132800, 'h': 'AB' * 20}
+
+
+def test_therarbg_reads_the_json_search(engine):
+    page = therarbg_page({'n': 'no id'}, THERARBG_ITEM, THERARBG_ITEM)
     obj, rows, requests, _ = engine('therarbg', [page, page, page])
-    obj.search('Schindlers%20List')
-    assert len(requests) == 3 and len(rows) == 1  # pages repeat; one row
+    obj.search('Schindlers%20List', 'movies')
+    assert len(requests) == 3 and len(rows) == 1  # a bad and a repeated item; one row
+    assert all('category:Movies:' in url and 'format=json' in url for url in requests)
     row = rows[0]
-    assert row['name'] == 'Schindlers.List.1993 (Movies)'
-    assert row['pub_date'] == 1795132800  # Nov 20, 2026, 00:00 UTC
-    assert (row['size'], row['seeds'], row['leech']) == ('33.0 GB', '37', '20')
-    assert row['link'] == row['desc_link'] == 'https://therarbg.com/post-detail/93060b/schindlers-list-1993/'
+    assert row['name'] == "Schindler's.List.1993 (Movies)"
+    assert row['pub_date'] == 1795132800
+    assert (row['size'], row['seeds'], row['leech']) == (35433480192, 37, 0)
+    assert row['link'] == row['desc_link'] == 'https://therarbg.com/post-detail/93060b/trb/'
+
+
+def test_therarbg_reads_past_a_full_page(engine):
+    pages = [therarbg_page(*({**THERARBG_ITEM, 'pk': f'{page}-{i}'} for i in range(50)))
+             for page in range(3)]
+    obj, rows, _, _ = engine('therarbg', pages)
+    obj.search('batman')
+    assert len(rows) == 150
+
+
+def test_therarbg_reports_a_page_that_is_not_json(engine, capsys):
+    page = b'<!doctype html><title>Searching...</title>'
+    obj, rows, _, _ = engine('therarbg', [page, page, page])
+    obj.search('batman')
+    assert rows == []
+    assert 'therarbg: unexpected search response' in capsys.readouterr().err
+
+
+def eztv_torrent(number, info_hash):
+    return {'id': number, 'title': f'Example S01E{number:02}', 'hash': info_hash,
+            'magnet_url': 'magnet:?xt=urn:btih:' + info_hash, 'size_bytes': '123',
+            'seeds': 4, 'peers': 1, 'date_released_unix': 1795132800}
+
+
+@pytest.mark.parametrize('listed, latest, expected', [
+    ([(1, 'aa'), (2, 'bb')], [(2, 'bb'), (9, 'cc')], ['aa', 'bb']),  # same torrent in both lists
+    ([(1, 'aa'), (2, 'dd'), (3, 'dd')], [], ['aa']),
+    ([(1, 'dd')], [(8, 'dd'), (9, 'dd')], []),                       # a single result
+])
+def test_eztv_drops_results_that_share_a_hash(engine, capsys, monkeypatch, listed, latest, expected):
+    obj, rows, _, _ = engine('eztv_api', [])
+    imdb = {'d': [{'id': 'tt1', 'qid': 'movie'}, {'id': 'tt2', 'qid': 'tvSeries'}]}
+
+    def answer(url):  # by URL: the requests run in parallel
+        if 'media-imdb' in url:
+            return imdb
+        torrents = latest if 'imdb_id' not in url else listed if 'page=1&imdb_id=2' in url else []
+        return {'torrents': [eztv_torrent(*t) for t in torrents]}
+
+    monkeypatch.setattr(obj, '_get_json', answer)
+    obj.search('example')
+    assert [row['link'].rpartition(':')[2] for row in rows] == expected
+    assert ('the same hash' in capsys.readouterr().err) == (len(expected) < len(listed))
 
 
 @pytest.mark.parametrize('what, keywords', [
@@ -347,26 +391,6 @@ def test_therarbg_encodes_the_query_into_the_path(engine, what, keywords):
     obj, _, requests, _ = engine('therarbg', [b'', b'', b''])
     obj.search(what)
     assert all(keywords in url for url in requests)
-
-
-def test_therarbg_sends_the_cookie_the_searching_stub_sets(engine, monkeypatch):
-    # Dec 2026: without the tgok=1 cookie the site answers every search with
-    # a "Searching..." page whose script sets it and reloads, so no rows.
-    obj, _, _, _ = engine('therarbg', [])
-    page = ('<table>' + THERARBG_ROW + '</table>').encode()
-    stub = b'<title>Searching...</title><script>document.cookie="tgok=1"</script>'
-    cookies = []
-
-    def get(request, timeout):
-        cookies.append(request.get_header('Cookie'))
-        return io.BytesIO(page if request.get_header('Cookie') == 'tgok=1' else stub)
-
-    monkeypatch.setitem(obj._fetch.__globals__, 'urlopen', get)
-    rows = []
-    monkeypatch.setitem(obj.search.__globals__, 'prettyPrinter', rows.append)
-    obj.search('ubuntu')
-    assert cookies and all(c == 'tgok=1' for c in cookies)
-    assert len(rows) == 1
 
 
 def test_therarbg_download_unescapes_the_magnet(engine, capsys):

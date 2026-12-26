@@ -1,4 +1,4 @@
-# VERSION: 1.1
+# VERSION: 1.2
 # AUTHORS: Custom plugin for qBittorrent
 #
 # Searches EZTV (eztvx.to) for TV episodes through its JSON API. EZTV's own
@@ -7,11 +7,17 @@
 # public suggestion endpoint which TV series match the words (at most
 # _MAX_SHOWS), then lists each series' newest releases from EZTV, magnet links
 # included. Words that match no series (a movie, a single episode code) give
-# no results. Checked October 2026.
+# no results.
+#
+# December 2026: the API gives nearly every torrent the same info hash, so any
+# result would download one unrelated torrent. Results whose hash belongs to
+# more than one torrent are dropped, which leaves only EZTV's newest releases
+# until the site repairs its data.
 
 import json
 import sys
 from concurrent.futures import ThreadPoolExecutor
+from itertools import chain
 from urllib.parse import quote, unquote
 from urllib.request import Request, urlopen
 
@@ -52,8 +58,8 @@ class eztv_api:
                 ids.append(item['id'][2:])
         return ids[:self._MAX_SHOWS]
 
-    def _print(self, data):
-        for torrent in data.get('torrents') or []:
+    def _print(self, torrents):
+        for torrent in torrents:
             try:
                 link = torrent.get('magnet_url')
                 if not link:
@@ -78,6 +84,17 @@ class eztv_api:
                 for page in range(1, self._PAGES + 1)]
         if not urls:
             return
+        # The site's latest releases, only to recognize the shared hash when a
+        # series has a single result.
+        urls.append(f'{self._API}?limit={self._PAGE}&page=1')
         with ThreadPoolExecutor(len(urls)) as pool:
-            for data in pool.map(self._get_json, urls):
-                self._print(data)
+            pages = [data.get('torrents') or [] for data in pool.map(self._get_json, urls)]
+        ids = {}
+        for torrent in chain.from_iterable(pages):
+            ids.setdefault(torrent.get('hash'), set()).add(torrent.get('id'))
+        found = list(chain.from_iterable(pages[:-1]))
+        good = [torrent for torrent in found if len(ids[torrent.get('hash')]) == 1]
+        if len(good) < len(found):
+            print(f'eztv_api: skipped {len(found) - len(good)} of {len(found)} results: '
+                  'EZTV gives different torrents the same hash', file=sys.stderr)
+        self._print(good)
