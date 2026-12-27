@@ -20,6 +20,13 @@ To release: merge the "release PR" release-please keeps open. That tags
 Versions before 1.2.0 were not numbered when they shipped; 1.0.0 and 1.1.0
 are assigned after the fact so the history reads in order.
 
+## [1.4.4](https://github.com/Spyhawk00/qbt-plugin-installer/compare/v1.4.3...v1.4.4) (2026-12-27)
+
+
+### Bug Fixes
+
+* close and reopen qBittorrent Kettle Edition too ([514561a](https://github.com/Spyhawk00/qbt-plugin-installer/commit/514561aced31862f40fdd4c4bd0d445d55285c6a))
+
 ## [1.4.3](https://github.com/Spyhawk00/qbt-plugin-installer/compare/v1.4.2...v1.4.3) (2026-12-26)
 
 
