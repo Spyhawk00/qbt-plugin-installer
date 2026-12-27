@@ -151,6 +151,15 @@ def run(opts=None):
     return core.run_install(opts or core.Options(yes=True), confirm=lambda steps: True)
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason="reads the Windows process list")
+def test_running_qbittorrent_is_found_under_either_name(monkeypatch):
+    listing = ('"qbittorrent.exe","4001","Console","1","200,000 K"\n'
+               '"qbittorrent-ke.exe","4002","RDP-Tcp#0","2","238,544 K"\n'
+               '"qbittorrent-helper.exe","4003","Console","1","9,000 K"\n')
+    monkeypatch.setattr(core, "_run", lambda cmd: types.SimpleNamespace(stdout=listing))
+    assert set(core.qbittorrent_processes()) == {4001, 4002}
+
+
 def test_install_reopens_qbittorrent_once(fake_install):
     fake_install.running = {1234: r"C:\qBittorrent\qbittorrent.exe"}
     out = run()

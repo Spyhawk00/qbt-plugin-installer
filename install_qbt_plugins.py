@@ -1162,6 +1162,10 @@ def preflight() -> bool:
 # qBittorrent: close / reopen, and the Search tab setting
 # ---------------------------------------------------------------------------
 
+# Kettle Edition, a qBittorrent build, renames the program but keeps its folders.
+QBITTORRENT_EXES = ("qbittorrent.exe", "qbittorrent-ke.exe")
+
+
 def qbittorrent_processes() -> Dict[int, str]:
     """Running qBittorrent processes on Windows, as {pid: exe path}."""
     if platform.system() != "Windows":
@@ -1170,7 +1174,7 @@ def qbittorrent_processes() -> Dict[int, str]:
     # folder (often Downloads) before System32.
     tasklist = Path(os.environ.get("SystemRoot", r"C:\Windows")) / "System32" / "tasklist.exe"
     try:
-        out = _run([str(tasklist), "/FI", "IMAGENAME eq qbittorrent.exe",
+        out = _run([str(tasklist), "/FI", "IMAGENAME eq qbittorrent*",
                     "/FO", "CSV", "/NH"]).stdout
     except OSError:
         return {}
@@ -1180,7 +1184,7 @@ def qbittorrent_processes() -> Dict[int, str]:
     kernel32 = ctypes.windll.kernel32
     for line in out.splitlines():
         fields = line.strip().strip('"').split('","')
-        if len(fields) < 2 or fields[0].lower() != "qbittorrent.exe":
+        if len(fields) < 2 or fields[0].lower() not in QBITTORRENT_EXES:
             continue
         try:
             pid = int(fields[1])
